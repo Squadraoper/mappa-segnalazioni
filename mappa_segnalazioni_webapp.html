@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<meta name="color-scheme" content="light">
+<title>Mappa segnalazioni</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<style>
+:root{font-family:system-ui,-apple-system,Segoe UI,sans-serif;color:#17212b;background:#fff}
+*{box-sizing:border-box}html,body{height:100%;margin:0}body{display:flex;flex-direction:column}
+#top{padding:10px 12px;background:var(--tg-theme-bg-color,#fff);color:var(--tg-theme-text-color,#17212b);z-index:500}
+#title{font-weight:700;font-size:16px}#sub{font-size:12px;opacity:.72;margin-top:3px}
+#filters{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}#filters label{font-size:12px;white-space:nowrap;display:flex;align-items:center;gap:3px}
+#filters select{max-width:100%;padding:5px;border:1px solid #bbb;border-radius:7px;background:var(--tg-theme-secondary-bg-color,#f3f4f6);color:inherit}
+#map{flex:1;min-height:180px;z-index:1}.leaflet-popup-content{margin:10px 12px;min-width:190px;max-width:260px}
+.popup h3{margin:0 0 6px;font-size:14px}.popup p{margin:5px 0;font-size:13px;line-height:1.35;overflow-wrap:anywhere}
+.popup .status{font-weight:650}.popup .meta{font-size:11px;opacity:.7}.popup .note{padding-top:6px;border-top:1px solid #ddd}
+#err{padding:18px;font-size:14px;line-height:1.5}
+</style>
+</head>
+<body>
+<header id="top"><div id="title">🗺 Mappa segnalazioni</div><div id="sub">Caricamento…</div><div id="filters"></div></header>
+<div id="map"></div><div id="err" hidden></div>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+(() => {
+ const tg=window.Telegram?.WebApp; tg?.ready(); tg?.expand();
+ const sub=document.getElementById('sub'), filters=document.getElementById('filters'), mapEl=document.getElementById('map'), err=document.getElementById('err');
+ function fail(msg){mapEl.hidden=true;filters.hidden=true;err.hidden=false;err.textContent=msg;sub.textContent='Impossibile caricare la mappa';}
+ async function getData(){
+   const m=location.hash.match(/(?:^#|&)d=([A-Za-z0-9_=-]+)/); if(!m) throw Error('Dati della mappa mancanti. Riapri la mappa dal bot.');
+   const b64=m[1].replace(/-/g,'+').replace(/_/g,'/'); const bin=Uint8Array.from(atob(b64+'='.repeat((4-b64.length%4)%4)),c=>c.charCodeAt(0));
+   if(!('DecompressionStream' in window)) throw Error('Questa versione di Telegram non supporta la mappa. Aggiorna Telegram e riprova.');
+   const stream=new Blob([bin]).stream().pipeThrough(new DecompressionStream('deflate'));
+   return JSON.parse(await new Response(stream).text());
+ }
+ function safe(v){return String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
+ getData().then(async data=>{
+   if(!Array.isArray(data)||!data.length) throw Error('Non ci sono segnalazioni da mostrare.');
+   sub.textContent=data.length+' segnalazioni · tocca un punto per i dettagli';
+   const map=L.map('map',{zoomControl:true}).setView([46.55,12.13],12);
+   L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'© OpenStreetMap'}).addTo(map);
+   const layer=L.layerGroup().addTo(map), enabled=new Set(['aperta','in_carico','risolta','respinta']); let selectedCat='';
+   const status=[['aperta','🔴 Aperta','#d32f2f'],['in_carico','🟡 In carico','#f9a825'],['risolta','🟢 Risolta','#388e3c'],['respinta','⚪ Respinta','#757575']];
+   const categories=[...new Set(data.map(x=>x.cat))].sort();
+   const checkWrap=document.createElement('div'); checkWrap.style.display='contents';
+   status.forEach(([key,label,color])=>{const l=document.createElement('label'),i=document.createElement('input');i.type='checkbox';i.checked=true;i.onchange=()=>{i.checked?enabled.add(key):enabled.delete(key);render(false)};l.append(i,document.createTextNode(label));filters.append(l)});
+   const sel=document.createElement('select');sel.innerHTML='<option value="">Tutte le categorie</option>'+categories.map(c=>'<option>'+safe(c)+'</option>').join('');sel.onchange=()=>{selectedCat=sel.value;render(false)};filters.append(sel);
+   async function geocode(){
+     for(const d of data.filter(x=>(x.lat==null||x.lon==null)&&x.address)){
+       try{const u='https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&q='+encodeURIComponent(d.address);const r=await fetch(u);const a=await r.json();if(a.length){d.lat=Number(a[0].lat);d.lon=Number(a[0].lon)}}catch(e){}
+       await new Promise(r=>setTimeout(r,1100));
+     }
+     render(true);
+   }
+   function render(fit){layer.clearLayers();const pts=[];
+     data.forEach(d=>{if(!enabled.has(d.status)||(selectedCat&&d.cat!==selectedCat)||!Number.isFinite(Number(d.lat))||!Number.isFinite(Number(d.lon)))return;
+       const marker=L.circleMarker([Number(d.lat),Number(d.lon)],{radius:9,color:'#fff',weight:2,fillColor:d.color||'#757575',fillOpacity:.96}).addTo(layer);
+       const popup=`<div class="popup"><h3>#${safe(d.id)} · ${safe(d.cat)}</h3><p class="status">${safe(d.status_label)}</p><p>${safe(d.description)}</p><p class="meta">${safe(d.created_at)}${d.address?' · '+safe(d.address):''}</p>${d.note?`<p class="note">💬 ${safe(d.note)}</p>`:''}</div>`;
+       marker.bindPopup(popup);pts.push([Number(d.lat),Number(d.lon)]);
+     }); if(fit&&pts.length)map.fitBounds(pts,{padding:[28,28],maxZoom:16});
+   }
+   render(true);geocode();
+ }).catch(e=>fail(e.message||'Errore durante il caricamento.'));
+})();
+</script>
+</body></html>
